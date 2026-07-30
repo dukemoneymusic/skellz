@@ -1,0 +1,114 @@
+const fs = require('fs');
+let s = fs.readFileSync('src/components/GameClient.tsx', 'utf8');
+
+// 1. Swap controlMode for 2-finger tracking refs
+s = s.replace(
+  '  const [controlMode, setControlMode] = useState<"camera" | "aim">("camera");',
+  ''
+);
+
+s = s.replace(
+  '  const lastX = useRef(0);',
+  '  const lastX = useRef(0);\n  const pointersRef = useRef(new Map<number, { x: number; y: number }>());\n  const pinchRef = useRef<{ dist: number; midX: number } | null>(null);'
+);
+
+
+// 2. Replace the handlers
+const oldHandlers = /  const onPointerDown = \(e: React\.PointerEvent\) => \{[\s\S]*?const reaim = \(\) => \{\n    setPhase\("idle"\);\n  \};/m;
+
+const newHandlers = `  const onPointerDown = (e: React.PointerEvent) => {
+    if (showMenu) setShowMenu(false);
+    pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+    if (pointersRef.current.size === 2) {
+      // 2 fingers: switch to camera pan/zoom mode
+      const pts = Array.from(pointersRef.current.values());
+      const dist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+      const midX = (pts[0].x + pts[1].x) / 2;
+      pinchRef.current = { dist, midX };
+      
+      // cancel any aiming if we just placed a second finger
+      if (phase === "aiming") setPhase("idle");
+      dragRef.current = null;
+      return;
+    }
+
+    if (pointersRef.current.size === 1) {
+      if (!isMyTurn || !myCap) return;
+      dragRef.current = { x: e.clientX, y: e.clientY };
+    }
+  };
+
+  const onPointerMove = (e: React.PointerEvent) => {
+    if (!pointersRef.current.has(e.pointerId)) return;
+    pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+    if (pointersRef.current.size === 2) {
+      const pts = Array.from(pointersRef.current.values());
+      const dist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+      const midX = (pts[0].x + pts[1].x) / 2;
+
+      if (pinchRef.current) {
+        const deltaDist = dist - pinchRef.current.dist;
+        const deltaX = midX - pinchRef.current.midX;
+        
+        // Pinch to zoom (zoom multiplier: smaller is closer, larger is wider)
+        setZoom((z) => Math.max(0.15, Math.min(1.5, z - deltaDist * 0.003)));
+        
+        // Horizontal pan to spin camera
+        setSpin((s) => s - deltaX * 0.006);
+      }
+      pinchRef.current = { dist, midX };
+      return;
+    }
+
+    if (pointersRef.current.size === 1) {
+      if (!dragRef.current || !myCap || !isMyTurn) return;
+      const dx = e.clientX - dragRef.current.x;
+      const dy = e.clientY - dragRef.current.y;
+      const dist = Math.hypot(dx, dy);
+      if (dist < 6) return;
+      setAimAngle(worldFromDrag(dx, dy));
+      setPhase("aiming");
+    }
+  };
+
+  const onPointerUp = (e: React.PointerEvent) => {
+    pointersRef.current.delete(e.pointerId);
+    if (pointersRef.current.size < 2) {
+      pinchRef.current = null;
+    }
+    if (pointersRef.current.size === 0) {
+      // Release last finger: if we were aiming, lock it in
+      if (dragRef.current && phase === "aiming") setPhase("ready");
+      dragRef.current = null;
+    }
+  };
+
+  const onPointerCancel = (e: React.PointerEvent) => {
+    pointersRef.current.delete(e.pointerId);
+    if (pointersRef.current.size < 2) {
+      pinchRef.current = null;
+    }
+    dragRef.current = null;
+  };
+
+  const reaim = () => {
+    setPhase("idle");
+  };`;
+
+s = s.replace(oldHandlers, newHandlers);
+
+// 3. Remove AIM & SHOOT overlay
+s = s.replace(/\{isMyTurn && !playback && \([\s\S]*?<\/div>\n\s*\)\}/, '');
+
+// 4. Update Scene call
+s = s.replace(/controlMode=\{controlMode\} /, '');
+
+// 5. Fix UI conditionals that depended on controlMode
+s = s.replace(/&& controlMode === "aim" /g, '');
+
+// 6. Fix "Drag anywhere to aim" hint spacing since AIM & SHOOT overlay was removed
+// It can just stay as is.
+
+fs.writeFileSync('src/components/GameClient.tsx', s);
